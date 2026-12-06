@@ -1,6 +1,6 @@
 """sprite-sheet-pack: dependency-free PNG sprite sheet (texture atlas) packer."""
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 from .atlas import Atlas, Frame, build_atlas
 from .image import Image

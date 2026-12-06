@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sprite-sheet-pack"
-version = "0.1.1"
+version = "0.1.2"
 description = "Dependency-free PNG sprite sheet (texture atlas) packer with trimming, dedupe, edge extrusion and JSON/CSS/Godot/Unity metadata."
 readme = "README.md"
 requires-python = ">=3.9"

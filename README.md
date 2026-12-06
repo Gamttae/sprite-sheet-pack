@@ -51,7 +51,7 @@ sprite-sheet-pack: 6 sprite(s) (6 unique) -> atlas.png 64x64 (fill 30.1%), metad
   },
   "meta": {
     "app": "sprite-sheet-pack",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "image": "atlas.png",
     "format": "RGBA8888",
     "size": { "w": 64, "h": 64 },
@@ -183,7 +183,8 @@ As a development cross-check, atlases produced by the encoder were decoded by `f
 
 ## Caveats
 
-- **Rotation and flips are JSON/Unity only.** With `--allow-rotate` or `--dedupe-flips`, CSS and Godot output stop with an error (exit 2) instead of writing metadata that cannot describe them: CSS has no per-class rotation and Godot `AtlasTexture` regions cannot be turned or mirrored. Use `--format json` or `unity`, or drop the flag. JSON says `"rotated": true` with the atlas cell in `frame` and the unrotated size in `spriteSourceSize`; Unity adds `"rotation": 90` and `flipX`/`flipY` for your importer to apply. Rotation needs `--algo maxrects`.
+- **Rotation and flips are JSON/Unity only, and CSS/Godot exit with 2.** With `--allow-rotate` or `--dedupe-flips`, `--format css` and `--format godot` refuse to write rather than emit metadata that draws the sprite wrong: Godot's `AtlasTexture` stores only a source rectangle, with no orientation field, so a rotated region samples the wrong pixels (mirroring would have to live as `flip_h`/`flip_v` on every sprite node that uses the resource), and the CSS output is one class per frame with `background-position`/`width`/`height`, where `background-position` cannot turn a frame 90° or mirror it, and a per-class `transform` would need offsets re-computed for every element using it.
+- **What to use instead.** `--format json` or `--format unity` carry the orientation: JSON says `"rotated": true` with the atlas cell in `frame` and the unrotated size in `spriteSourceSize`; Unity adds `"rotation": 90` and `flipX`/`flipY` for your importer to apply. Otherwise drop the flag and get unrotated, unmirrored frames. Rotation also needs `--algo maxrects`.
 - **Dedupe compares whole decoded images.** With `--trim`, two sprites that differ only in their transparent margins are still packed separately, because the digest runs before trimming. Mirrored dedupe follows the same rule: the mirror must match pixel for pixel, including the margins.
 - **Interlaced PNGs are rejected** with a clear error. Re-save them non-interlaced.
 - **16-bit PNGs are narrowed to 8-bit**, which is what game atlases use anyway.
