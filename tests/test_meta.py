@@ -12,7 +12,6 @@ from sprite_sheet_pack.meta import (
     render_css,
     render_godot,
     render_json,
-    render_unity,
 )
 
 RED = (255, 0, 0, 255)

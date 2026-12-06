@@ -216,9 +216,10 @@ def decode_png(data: bytes, name: str = "<png>") -> Image:
             elif color_type == 2:
                 red, green, blue = samples[base], samples[base + 1], samples[base + 2]
                 alpha = 255
-                if transparent_rgb is not None:
-                    if (samples[base], samples[base + 1], samples[base + 2]) == transparent_rgb:
-                        alpha = 0
+                if transparent_rgb is not None and (
+                    (samples[base], samples[base + 1], samples[base + 2]) == transparent_rgb
+                ):
+                    alpha = 0
                 image.set_pixel(
                     x, y, _scale(red, bit_depth), _scale(green, bit_depth), _scale(blue, bit_depth), alpha
                 )

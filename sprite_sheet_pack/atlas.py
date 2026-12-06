@@ -12,7 +12,13 @@ from .trim import TrimResult, trim_image
 
 @dataclass
 class Frame:
-    """One sprite in the atlas, in top-left atlas coordinates."""
+    """One sprite in the atlas, in top-left atlas coordinates.
+
+    ``width``/``height`` are the atlas cell, so they are swapped for a frame
+    packed with rotation. ``sprite_width``/``sprite_height`` are the trimmed
+    sprite in its original orientation, and ``offset_x``/``offset_y`` place
+    that trimmed area back inside ``source_width``/``source_height``.
+    """
 
     name: str
     x: int
@@ -25,6 +31,17 @@ class Frame:
     offset_y: int = 0
     trimmed: bool = False
     alias_of: str | None = None
+    rotated: bool = False
+    flip_x: bool = False
+    flip_y: bool = False
+    sprite_width: int = 0
+    sprite_height: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.sprite_width:
+            self.sprite_width = self.height if self.rotated else self.width
+        if not self.sprite_height:
+            self.sprite_height = self.width if self.rotated else self.height
 
     @property
     def rect(self) -> tuple[int, int, int, int]:
@@ -54,6 +71,26 @@ def _digest(image: Image) -> str:
     return hasher.hexdigest()
 
 
+def rotated_90_clockwise(image: Image) -> Image:
+    """Return *image* turned 90 degrees clockwise."""
+    out = Image.blank(image.height, image.width)
+    for y in range(image.height):
+        for x in range(image.width):
+            out.set_pixel(image.height - 1 - y, x, *image.pixel(x, y))
+    return out
+
+
+def flipped(image: Image, flip_x: bool, flip_y: bool) -> Image:
+    """Return *image* mirrored along the requested axes."""
+    out = Image.blank(image.width, image.height)
+    for y in range(image.height):
+        source_y = image.height - 1 - y if flip_y else y
+        for x in range(image.width):
+            source_x = image.width - 1 - x if flip_x else x
+            out.set_pixel(x, y, *image.pixel(source_x, source_y))
+    return out
+
+
 def extrude_edges(image: Image, x: int, y: int, width: int, height: int, amount: int) -> None:
     """Copy edge pixels outward by *amount* pixels to stop texture bleeding."""
     if amount <= 0:
@@ -81,27 +118,49 @@ def build_atlas(
     dedupe: bool = False,
     trim_threshold: int = 0,
     max_size: int | None = None,
+    dedupe_flips: bool = False,
+    allow_rotate: bool = False,
 ) -> Atlas:
-    """Pack *images* into a new atlas image."""
+    """Pack *images* into a new atlas image.
+
+    ``dedupe_flips`` also merges horizontal, vertical and 180 degree mirrored
+    copies of an earlier sprite and records the flip on the alias frame.
+    ``allow_rotate`` lets the MaxRects packer turn sprites 90 degrees.
+    """
     if not images:
         raise ValueError("no sprites to pack")
     if padding < 0 or extrude < 0:
         raise ValueError("padding and extrude must be >= 0")
+    if dedupe_flips:
+        dedupe = True
     effective_padding = max(padding, extrude)
 
     names = sorted(images)
-    canonical: dict[str, str] = {}
-    by_digest: dict[str, str] = {}
+    canonical: dict[str, tuple[str, bool, bool]] = {}
+    by_digest: dict[str, tuple[str, bool, bool]] = {}
     for name in names:
-        if dedupe:
-            digest = _digest(images[name])
-            if digest in by_digest:
-                canonical[name] = by_digest[digest]
-                continue
-            by_digest[digest] = name
-        canonical[name] = name
+        if not dedupe:
+            canonical[name] = (name, False, False)
+            continue
+        image = images[name]
+        digest = _digest(image)
+        if digest in by_digest:
+            canonical[name] = by_digest[digest]
+            continue
+        match: tuple[str, bool, bool] | None = None
+        if dedupe_flips:
+            for flip_x, flip_y in ((True, False), (False, True), (True, True)):
+                other = by_digest.get(_digest(flipped(image, flip_x, flip_y)))
+                if other is not None:
+                    owner, owner_x, owner_y = other
+                    match = (owner, flip_x ^ owner_x, flip_y ^ owner_y)
+                    break
+        if match is None:
+            match = (name, False, False)
+        canonical[name] = match
+        by_digest[digest] = match
 
-    unique_names = [name for name in names if canonical[name] == name]
+    unique_names = [name for name in names if canonical[name][0] == name]
     trims: dict[str, TrimResult] = {}
     for name in unique_names:
         source = images[name]
@@ -116,18 +175,22 @@ def build_atlas(
         padding=effective_padding,
         pot=pot,
         max_size=max_size,
+        allow_rotate=allow_rotate,
     )
 
     atlas_image = Image.blank(packed.width, packed.height)
     for name in unique_names:
-        x, y, _, _ = packed.placements[name]
-        atlas_image.paste(trims[name].image, x, y)
+        x, y, width, height = packed.placements[name]
+        cell = trims[name].image
+        if packed.rotations.get(name):
+            cell = rotated_90_clockwise(cell)
+        atlas_image.paste(cell, x, y)
         if extrude:
-            extrude_edges(atlas_image, x, y, trims[name].width, trims[name].height, extrude)
+            extrude_edges(atlas_image, x, y, width, height, extrude)
 
     frames: dict[str, Frame] = {}
     for name in names:
-        owner = canonical[name]
+        owner, flip_x, flip_y = canonical[name]
         trim_result = trims[owner]
         x, y, width, height = packed.placements[owner]
         frames[name] = Frame(
@@ -142,6 +205,11 @@ def build_atlas(
             offset_y=trim_result.offset[1],
             trimmed=trim_result.trimmed,
             alias_of=None if owner == name else owner,
+            rotated=packed.rotations.get(owner, False),
+            flip_x=flip_x,
+            flip_y=flip_y,
+            sprite_width=trim_result.width,
+            sprite_height=trim_result.height,
         )
 
     return Atlas(

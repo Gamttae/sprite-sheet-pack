@@ -14,8 +14,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sprite_sheet_pack.image import Image  # noqa: E402
-from sprite_sheet_pack.png import write_png  # noqa: E402
+from sprite_sheet_pack.image import Image
+from sprite_sheet_pack.png import write_png
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 

@@ -22,9 +22,9 @@ Every small game project hits the same wall: hundreds of PNG frames, a 2048px te
 
 - reads and writes real PNGs itself (all five filters, indexed/gray/RGB/RGBA input)
 - trims transparent borders and remembers the original offsets
-- removes duplicate frames so a flipped/identical tile costs one region
+- merges exact duplicate tiles into one region (`--dedupe`), and with `--dedupe-flips` also mirrored copies, recording `flipX`/`flipY` on the alias
 - extrudes edge pixels so pixel-art filtering never samples the neighbour
-- packs with MaxRects or Shelf into a Power-of-Two or minimal atlas
+- packs with MaxRects or Shelf into a Power-of-Two or minimal atlas, optionally turning sprites 90 degrees (`--allow-rotate`)
 - emits JSON, CSS, Godot `SpriteFrames`, or Unity sprite JSON
 
 ## What you get
@@ -51,7 +51,7 @@ sprite-sheet-pack: 6 sprite(s) (6 unique) -> atlas.png 64x64 (fill 30.1%), metad
   },
   "meta": {
     "app": "sprite-sheet-pack",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "image": "atlas.png",
     "format": "RGBA8888",
     "size": { "w": 64, "h": 64 },
@@ -66,6 +66,10 @@ The same atlas as CSS:
 
 ```css
 .sprite-hero_idle {
+  --sprite-offset-x: 8px;
+  --sprite-offset-y: 2px;
+  --sprite-source-width: 24px;
+  --sprite-source-height: 32px;
   background-image: url("atlas.png");
   background-repeat: no-repeat;
   background-position: -2px -2px;
@@ -73,6 +77,8 @@ The same atlas as CSS:
   height: 28px;
 }
 ```
+
+`background-position` points at the trimmed pixels, so on its own it loses where the sprite sat inside its original canvas. The custom properties keep that: `--sprite-offset-x`/`-y` is the trim offset and `--sprite-source-width`/`-height` the untrimmed size. To place the sprite at its original spot, offset the element by the negative of those values (for example `margin-left: calc(-1 * var(--sprite-offset-x))`), or skip `--trim` when you need plain background-position math and do not care about the transparent border.
 
 As a Godot 4 `SpriteFrames` resource (`--format godot --meta atlas.tres`):
 
@@ -106,7 +112,8 @@ As Unity sprite JSON (`--format unity`) — rectangles are converted to Unity's 
 | --- | --- |
 | **Pure-Python PNG** | Decodes colour types 0/2/3/4/6, bit depths 1/2/4/8/16, all filters 0-4; encodes 8-bit RGBA with adaptive or forced filters. |
 | **Alpha trim** | `--trim` crops transparent borders; offsets and original size are kept in the metadata. |
-| **Dedupe** | `--dedupe` hashes pixels and gives identical sprites one atlas region (duplicates keep their own frame entry). |
+| **Dedupe** | `--dedupe` hashes pixels and gives identical sprites one atlas region (duplicates keep their own frame entry). `--dedupe-flips` also matches horizontal, vertical and 180 degree mirrored copies and marks the alias with `flipX`/`flipY`. |
+| **Rotation** | `--allow-rotate` lets MaxRects turn a sprite 90 degrees when that packs tighter. The atlas cell and JSON/CSS-style `frame` are swapped, `rotated` is true, and `spriteSourceSize` keeps the original orientation. |
 | **Edge extrude** | `--extrude N` repeats the outermost pixels N times into the padding, the standard cure for texture bleeding with bilinear filtering. Padding is automatically raised to at least N. |
 | **Packing** | `--algo maxrects` (short-side-fit MaxRects, default) or `shelf`; `--pot` forces power-of-two; `--max-size` guards the texture limit (default 4096). |
 | **Padding** | `--padding N` pixels between sprites. |
@@ -129,11 +136,14 @@ Python 3.9+. No runtime dependencies.
 sprite-sheet-pack INPUT [INPUT ...] [-o atlas.png]
     [--meta PATH|-] [--format json|css|godot|unity|none]
     [--algo maxrects|shelf] [--padding N] [--extrude N]
-    [--trim] [--trim-threshold N] [--dedupe] [--pot] [--max-size N]
+    [--trim] [--trim-threshold N] [--dedupe] [--dedupe-flips]
+    [--allow-rotate] [--pot] [--max-size N]
     [--pivot X,Y] [--pixels-per-unit N] [--version]
 ```
 
 `INPUT` may be PNG files, directories (searched recursively for `*.png`), or a mix. Sprite names are file stems, so `assets/hero.png` becomes `hero`.
+
+`--dedupe-flips` implies `--dedupe`. `--allow-rotate` only works with the default MaxRects packer.
 
 Metadata goes to `--meta PATH`; without `--meta` it is printed to stdout, so `--format css > sprites.css` works. The atlas always goes to `-o`.
 
@@ -144,6 +154,8 @@ Exit codes: `0` success, `2` bad input, unreadable PNG, duplicate sprite names, 
 The example above starts with a 24x32 hero whose visible pixels are 8x28. After `--trim`, only those pixels are packed, and the metadata records `spriteSourceSize: {x: 8, y: 2, w: 8, h: 28}` plus `sourceSize: {w: 24, h: 32}`. A game engine (or your own code) can recreate the original canvas without keeping transparent borders in VRAM.
 
 `--extrude 1` then copies the tile's edge row/column into the padding. With `--padding 2 --extrude 1`, there is still one fully transparent pixel between neighbours, but a sampling filter that reaches one pixel outside the frame gets the sprite's own colour instead of a neighbouring sprite's.
+
+CSS output keeps both numbers (see above): `background-position` for the trimmed pixels and `--sprite-offset-*` / `--sprite-source-*` to reconstruct the original placement.
 
 ## PNG support
 
@@ -162,16 +174,17 @@ Encoded: non-interlaced, 8-bit RGBA, per-row adaptive filtering.
 ```bash
 pip install pytest
 pytest -q
-# 102 passed
+# 126 passed
 ```
 
-Coverage includes: decode/encode round-trips for every filter, indexed/gray/RGB/16-bit inputs, CRC and truncation errors, interlaced rejection, trim offsets, extrude pixel accuracy, dedupe aliases, overlap-free packing and padding gaps, POT sizing, max-size errors, all four metadata formats, and subprocess CLI end-to-end runs.
+Coverage includes: decode/encode round-trips for every filter, indexed/gray/RGB/16-bit inputs, CRC and truncation errors, interlaced rejection, trim offsets, extrude pixel accuracy, exact and mirrored dedupe aliases, rotation pixel accuracy and cell swapping, overlap-free packing and padding gaps, POT sizing, max-size errors, all four metadata formats, and subprocess CLI end-to-end runs.
 
 As a development cross-check, atlases produced by the encoder were decoded by `ffmpeg` byte-for-byte identically, and the decoder was verified against a real 1920x945 Chromium screenshot.
 
 ## Caveats
 
-- **No rotation.** Sprites are never rotated; the metadata always says `"rotated": false`.
+- **Rotation and flips are JSON/Unity only.** With `--allow-rotate` or `--dedupe-flips`, CSS and Godot output stop with an error (exit 2) instead of writing metadata that cannot describe them: CSS has no per-class rotation and Godot `AtlasTexture` regions cannot be turned or mirrored. Use `--format json` or `unity`, or drop the flag. JSON says `"rotated": true` with the atlas cell in `frame` and the unrotated size in `spriteSourceSize`; Unity adds `"rotation": 90` and `flipX`/`flipY` for your importer to apply. Rotation needs `--algo maxrects`.
+- **Dedupe compares whole decoded images.** With `--trim`, two sprites that differ only in their transparent margins are still packed separately, because the digest runs before trimming. Mirrored dedupe follows the same rule: the mirror must match pixel for pixel, including the margins.
 - **Interlaced PNGs are rejected** with a clear error. Re-save them non-interlaced.
 - **16-bit PNGs are narrowed to 8-bit**, which is what game atlases use anyway.
 - **Pure Python is not fast.** Expect roughly 1 s per megapixel to decode and several seconds to encode a 2-megapixel image with adaptive filtering. Sprite sheets are normally far smaller; a 64x64 atlas is instant.

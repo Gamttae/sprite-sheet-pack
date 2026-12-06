@@ -48,6 +48,7 @@ class PackResult:
     bin_width: int = 0
     bin_height: int = 0
     meta: dict[str, int] = field(default_factory=dict)
+    rotations: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass
@@ -89,7 +90,8 @@ class _MaxRects:
         self.height = height
         self.free: list[_Rect] = [_Rect(0, 0, width, height)]
 
-    def insert(self, width: int, height: int) -> tuple[int, int] | None:
+    def find(self, width: int, height: int) -> tuple[_Rect, tuple[int, int]] | None:
+        """Return the best free rect (as a node) for *width* x *height*, unplaced."""
         best: _Rect | None = None
         best_score: tuple[int, int] | None = None
         for rect in self.free:
@@ -100,9 +102,18 @@ class _MaxRects:
                 if best_score is None or score < best_score:
                     best_score = score
                     best = rect
-        if best is None:
+        if best is None or best_score is None:
             return None
-        node = _Rect(best.x, best.y, width, height)
+        return _Rect(best.x, best.y, width, height), best_score
+
+    def place(self, node: _Rect) -> None:
+        self._split(node)
+
+    def insert(self, width: int, height: int) -> tuple[int, int] | None:
+        found = self.find(width, height)
+        if found is None:
+            return None
+        node, _ = found
         self._split(node)
         return node.x, node.y
 
@@ -132,7 +143,7 @@ class _MaxRects:
         self.free = pruned
 
 
-def _shelf_try(items: list[PackItem], width: int, height: int) -> list[tuple[int, int]] | None:
+def _shelf_try(items: list[PackItem], width: int, height: int) -> tuple[list[tuple[int, int]], list[bool]] | None:
     shelves: list[tuple[int, int]] = []  # (y, shelf_height)
     positions: list[tuple[int, int]] = []
     for item in items:
@@ -159,18 +170,36 @@ def _shelf_try(items: list[PackItem], width: int, height: int) -> list[tuple[int
                 return None
             shelves.append((new_y, item.inflated_height))
             positions.append((0, new_y))
-    return positions
+    return positions, [False] * len(items)
 
 
-def _maxrects_try(items: list[PackItem], width: int, height: int) -> list[tuple[int, int]] | None:
+def _maxrects_try(
+    items: list[PackItem], width: int, height: int, allow_rotate: bool = False
+) -> tuple[list[tuple[int, int]], list[bool]] | None:
     packer = _MaxRects(width, height)
     positions: list[tuple[int, int]] = []
+    rotations: list[bool] = []
     for item in items:
-        position = packer.insert(item.inflated_width, item.inflated_height)
-        if position is None:
+        candidates: list[tuple[tuple[int, int], bool, _Rect]] = []
+        orientation = (
+            (item.inflated_width, item.inflated_height, False),
+            (item.inflated_height, item.inflated_width, True),
+        )
+        for candidate_width, candidate_height, rotated in orientation:
+            if rotated and (not allow_rotate or item.width == item.height):
+                continue
+            found = packer.find(candidate_width, candidate_height)
+            if found is not None:
+                node, score = found
+                candidates.append((score, rotated, node))
+        if not candidates:
             return None
-        positions.append(position)
-    return positions
+        # Short-side fit first; prefer the unrotated orientation on a tie.
+        _, rotated, node = min(candidates, key=lambda candidate: (candidate[0], candidate[1]))
+        packer.place(node)
+        positions.append((node.x, node.y))
+        rotations.append(rotated)
+    return positions, rotations
 
 
 def _candidate_lengths(start: int, total_area: int, limit: int, pot: bool) -> list[int]:
@@ -203,14 +232,22 @@ def pack_boxes(
     padding: int = 0,
     pot: bool = False,
     max_size: int | None = None,
+    allow_rotate: bool = False,
 ) -> PackResult:
-    """Pack ``{key: (width, height)}`` and return placements in atlas pixels."""
+    """Pack ``{key: (width, height)}`` and return placements in atlas pixels.
+
+    With ``allow_rotate`` the MaxRects packer may turn a sprite 90 degrees so
+    its atlas cell is ``height x width``; ``rotations`` reports which sprites
+    were turned.
+    """
     if padding < 0:
         raise PackError("padding must be >= 0")
     if not sizes:
         raise PackError("nothing to pack")
     if algorithm not in {"maxrects", "shelf"}:
         raise PackError(f"unknown algorithm {algorithm!r}")
+    if allow_rotate and algorithm != "maxrects":
+        raise PackError("rotation needs --algo maxrects")
     for key, (width, height) in sizes.items():
         if width <= 0 or height <= 0:
             raise PackError(f"sprite {key!r} has an empty size ({width}x{height})")
@@ -231,9 +268,8 @@ def pack_boxes(
         )
 
     widths = _candidate_lengths(max_w, total_area, hard_limit, pot)
-    try_fn = _maxrects_try if algorithm == "maxrects" else _shelf_try
 
-    best: tuple[tuple[int, int, int], int, int, list[tuple[int, int]]] | None = None
+    best: tuple[tuple[int, int, int, int], int, int, list[tuple[int, int]], list[bool]] | None = None
     for width in widths:
         height = max_h
         if pot:
@@ -241,18 +277,33 @@ def pack_boxes(
         attempts = 0
         while height <= hard_limit and attempts < 40:
             attempts += 1
-            positions = try_fn(items, width, height)
-            if positions is not None:
+            if algorithm == "maxrects":
+                trial = _maxrects_try(items, width, height, allow_rotate)
+            else:
+                trial = _shelf_try(items, width, height)
+            if trial is not None:
+                positions, rotations = trial
                 used_w = max(position[0] + item.inflated_width for position, item in zip(positions, items))
                 used_h = max(position[1] + item.inflated_height for position, item in zip(positions, items))
+                if allow_rotate:
+                    used_w = max(
+                        position[0] + (item.inflated_height if rotated else item.inflated_width)
+                        for position, item, rotated in zip(positions, items, rotations)
+                    )
+                    used_h = max(
+                        position[1] + (item.inflated_width if rotated else item.inflated_height)
+                        for position, item, rotated in zip(positions, items, rotations)
+                    )
                 if pot:
                     used_w = next_power_of_two(used_w)
                     used_h = next_power_of_two(used_h)
                 if used_w > hard_limit or used_h > hard_limit:
                     break
-                score = (used_w * used_h, abs(used_w - used_h), used_w)
+                # Prefer the smaller atlas, then the squarer one, then the
+                # fewer rotations: an upright sprite needs no engine support.
+                score = (used_w * used_h, abs(used_w - used_h), sum(rotations), used_w)
                 if best is None or score < best[0]:
-                    best = (score, used_w, used_h, list(positions))
+                    best = (score, used_w, used_h, list(positions), list(rotations))
                 break
             height = height * 2 if pot else max(height + 1, int(height * 1.5))
 
@@ -262,10 +313,13 @@ def pack_boxes(
             "raise --max-size or lower --padding/--extrude"
         )
 
-    _, atlas_w, atlas_h, positions = best
+    _, atlas_w, atlas_h, positions, rotations = best
     placements: dict[str, tuple[int, int, int, int]] = {}
-    for item, (x, y) in zip(items, positions):
-        placements[item.key] = (x + padding, y + padding, item.width, item.height)
+    rotation_map: dict[str, bool] = {}
+    for item, (x, y), rotated in zip(items, positions, rotations):
+        cell_width, cell_height = (item.height, item.width) if rotated else (item.width, item.height)
+        placements[item.key] = (x + padding, y + padding, cell_width, cell_height)
+        rotation_map[item.key] = rotated
 
     sprite_area = sum(width * height for width, height in sizes.values())
     fill_ratio = sprite_area / (atlas_w * atlas_h) if atlas_w and atlas_h else 0.0
@@ -277,4 +331,5 @@ def pack_boxes(
         fill_ratio=fill_ratio,
         bin_width=atlas_w,
         bin_height=atlas_h,
+        rotations=rotation_map,
     )

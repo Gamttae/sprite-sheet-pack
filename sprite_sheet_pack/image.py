@@ -21,12 +21,12 @@ class Image:
             raise ValueError(f"expected {expected} bytes, got {len(self.data)}")
 
     @classmethod
-    def blank(cls, width: int, height: int, color: tuple[int, int, int, int] = (0, 0, 0, 0)) -> "Image":
+    def blank(cls, width: int, height: int, color: tuple[int, int, int, int] = (0, 0, 0, 0)) -> Image:
         pixel = bytes(color)
         return cls(width, height, bytearray(pixel * (width * height)))
 
     @classmethod
-    def from_rgba(cls, width: int, height: int, rows: list[list[tuple[int, int, int, int]]]) -> "Image":
+    def from_rgba(cls, width: int, height: int, rows: list[list[tuple[int, int, int, int]]]) -> Image:
         data = bytearray()
         for row in rows:
             if len(row) != width:
@@ -39,7 +39,7 @@ class Image:
             raise ValueError("row count mismatch")
         return cls(width, height, data)
 
-    def copy(self) -> "Image":
+    def copy(self) -> Image:
         return Image(self.width, self.height, bytearray(self.data))
 
     def pixel(self, x: int, y: int) -> tuple[int, int, int, int]:
@@ -54,7 +54,7 @@ class Image:
         offset = (y * self.width + x) * 4
         self.data[offset : offset + 4] = bytes((r & 0xFF, g & 0xFF, b & 0xFF, a & 0xFF))
 
-    def crop(self, left: int, top: int, right: int, bottom: int) -> "Image":
+    def crop(self, left: int, top: int, right: int, bottom: int) -> Image:
         """Return the region ``[left, right) x [top, bottom)``."""
         if left < 0 or top < 0 or right > self.width or bottom > self.height:
             raise ValueError("crop box outside image")
@@ -69,7 +69,7 @@ class Image:
             out.data[target : target + width * 4] = self.data[source : source + width * 4]
         return out
 
-    def paste(self, other: "Image", x: int, y: int) -> None:
+    def paste(self, other: Image, x: int, y: int) -> None:
         """Copy *other* onto this image at (x, y), clipping at the edges."""
         start_x = max(0, -x)
         start_y = max(0, -y)
@@ -100,10 +100,8 @@ class Image:
             for x in range(self.width):
                 if self.data[row_start + x * 4 + 3] > threshold:
                     row_has_pixel = True
-                    if x < left:
-                        left = x
-                    if x + 1 > right:
-                        right = x + 1
+                    left = min(left, x)
+                    right = max(right, x + 1)
             if row_has_pixel:
                 if top is None:
                     top = y

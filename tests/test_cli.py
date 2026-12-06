@@ -14,6 +14,7 @@ from .png_helpers import rgba_pixels, rgba_png, write_png
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RED = (255, 0, 0, 255)
 GREEN = (0, 255, 0, 255)
+BLUE = (0, 0, 255, 255)
 
 
 def run_cli(args, cwd):
@@ -25,6 +26,7 @@ def run_cli(args, cwd):
         env=env,
         capture_output=True,
         text=True,
+        check=False,
     )
 
 
@@ -144,3 +146,62 @@ def test_cli_stats_on_stderr(sprites, tmp_path, capsys):
     assert "sprite(s)" in captured.err
     assert "fill" in captured.err
     assert "sprite-sheet-pack:" not in captured.out
+
+
+def _mirrored_fixture(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    left = [[RED, GREEN], [BLUE, (0, 0, 0, 0)]]
+    right = [[GREEN, RED], [(0, 0, 0, 0), BLUE]]
+    write_png(assets / "left.png", rgba_png(2, 2, left))
+    write_png(assets / "right.png", rgba_png(2, 2, right))
+    return assets
+
+
+def test_cli_dedupe_flips_reports_alias(tmp_path, capsys):
+    assets = _mirrored_fixture(tmp_path)
+    assert main([str(assets), "-o", str(tmp_path / "atlas.png"), "--dedupe-flips"]) == 0
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert document["frames"]["right"]["flipX"] is True
+    assert document["frames"]["right"]["aliasOf"] == "left"
+    assert "1 unique" in captured.err
+
+
+def test_cli_dedupe_flips_refuses_css(tmp_path, capsys):
+    assets = _mirrored_fixture(tmp_path)
+    assert main([str(assets), "-o", str(tmp_path / "atlas.png"), "--dedupe-flips", "--format", "css"]) == 2
+    assert "cannot represent" in capsys.readouterr().err
+    assert not (tmp_path / "atlas.png").exists()
+
+
+def test_cli_allow_rotate_uses_json(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    write_png(assets / "wide.png", rgba_png(4, 2, rgba_pixels(4, 2, RED)))
+    write_png(assets / "tall.png", rgba_png(2, 4, rgba_pixels(2, 4, GREEN)))
+    result = run_cli([str(assets), "-o", "atlas.png", "--allow-rotate"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    document = json.loads(result.stdout)
+    rotated = [name for name, frame in document["frames"].items() if frame["rotated"]]
+    assert rotated == ["tall"]
+    assert document["frames"]["tall"]["frame"]["w"] == 4
+    assert document["frames"]["tall"]["spriteSourceSize"]["w"] == 2
+
+
+def test_cli_allow_rotate_refuses_godot(tmp_path, capsys):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    write_png(assets / "wide.png", rgba_png(4, 2, rgba_pixels(4, 2, RED)))
+    write_png(assets / "tall.png", rgba_png(2, 4, rgba_pixels(2, 4, GREEN)))
+    assert main([str(assets), "-o", str(tmp_path / "atlas.png"), "--allow-rotate", "--format", "godot"]) == 2
+    assert "cannot represent" in capsys.readouterr().err
+    assert not (tmp_path / "atlas.png").exists()
+
+
+def test_cli_allow_rotate_requires_maxrects(tmp_path, capsys):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    write_png(assets / "wide.png", rgba_png(4, 2, rgba_pixels(4, 2, RED)))
+    assert main([str(assets), "-o", str(tmp_path / "atlas.png"), "--allow-rotate", "--algo", "shelf"]) == 2
+    assert "maxrects" in capsys.readouterr().err
